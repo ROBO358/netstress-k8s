@@ -1,4 +1,15 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["local>ROBO358/renovate-config"]
+  "extends": [
+    "local>ROBO358/renovate-config"
+  ],
+  "packageRules": [
+    {
+      "description": "Docker Hardened Images (dhi.io) require registry credentials that the Renovate runner does not have",
+      "matchPackageNames": [
+        "dhi.io/**"
+      ],
+      "enabled": false
+    }
+  ]
 }
