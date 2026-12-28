@@ -16,6 +16,10 @@ spec:
       labels:
         app: netstress
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: netstress
           image: ghcr.io/robo358/netstress-k8s
