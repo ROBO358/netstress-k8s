@@ -8,13 +8,14 @@ on:
       - "src/**"
       - ".github/workflows/build.yml"
 
-permissions:
-  contents: write
-  packages: write
+permissions: {}
 
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     outputs:
       image_tag: ${{ steps.sha.outputs.tag }}
     steps:
@@ -55,15 +56,14 @@ jobs:
 
   update-manifests:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     needs: build-and-push
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           persist-credentials: true
-
-      - name: Install kustomize
-        uses: imranismail/setup-kustomize@53f941b41dca13ed61874bbc6b4b6e1562877530 # v3
 
       - name: Update image tag in manifests
         run: |
