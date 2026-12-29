@@ -2,87 +2,86 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>netstress</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <header>
+  <header class="page-head">
     <h1>netstress</h1>
-    <p class="subtitle">Network stress tester for yh-cluster</p>
+    <p id="connection"></p>
   </header>
 
   <main>
-    <section class="config">
-      <div class="config-left">
-        <div class="config-field">
-          <label for="duration">Duration</label>
-          <select id="duration">
-            <option value="5">5 s</option>
-            <option value="10" selected>10 s</option>
-            <option value="15">15 s</option>
-            <option value="30">30 s</option>
-            <option value="0">無制限</option>
-          </select>
-        </div>
-        <div class="config-field">
-          <label for="streams">Streams</label>
-          <select id="streams">
-            <option value="1">1</option>
-            <option value="2">2</option>
-            <option value="3" selected>3</option>
-            <option value="4">4</option>
-            <option value="6">6</option>
-          </select>
-        </div>
-        <label class="toggle-label">
-          <input type="checkbox" id="simultaneous" />
-          <span class="toggle-track"></span>
-          <span>DL + UL 同時実行</span>
-        </label>
-      </div>
-      <div class="config-right">
-        <button id="btn-all" class="btn btn-primary">Run All</button>
-        <button id="btn-stop" class="btn btn-danger" hidden>Stop</button>
-      </div>
-    </section>
-
-    <section class="cards">
-      <div class="card card-ping" id="card-ping">
-        <div class="card-top">
-          <div class="card-label">Latency</div>
-          <button class="btn" id="btn-ping">Ping</button>
-        </div>
-        <div class="card-value" id="val-ping">—</div>
-        <div class="card-unit">ms</div>
-      </div>
-
-      <div class="card card-wide" id="card-dl">
-        <div class="card-top">
-          <div>
-            <div class="card-label">Download</div>
-            <div class="card-value" id="val-dl">—</div>
-            <div class="card-unit">Mbps</div>
+    <form id="form" class="panel">
+      <fieldset id="config" aria-label="計測の設定">
+        <fieldset class="group">
+          <legend>計測時間</legend>
+          <div class="segments">
+            <label><input type="radio" name="duration" value="5" />5秒</label>
+            <label><input type="radio" name="duration" value="10" checked />10秒</label>
+            <label><input type="radio" name="duration" value="15" />15秒</label>
+            <label><input type="radio" name="duration" value="30" />30秒</label>
+            <label><input type="radio" name="duration" value="0" />無制限</label>
           </div>
-          <button class="btn" id="btn-dl">Test</button>
-        </div>
-        <progress id="prog-dl" max="100" value="0"></progress>
-        <canvas id="chart-dl" class="chart"></canvas>
-      </div>
-
-      <div class="card card-wide" id="card-ul">
-        <div class="card-top">
-          <div>
-            <div class="card-label">Upload</div>
-            <div class="card-value" id="val-ul">—</div>
-            <div class="card-unit">Mbps</div>
+        </fieldset>
+        <fieldset class="group">
+          <legend>並列数</legend>
+          <div class="segments">
+            <label><input type="radio" name="streams" value="1" />1</label>
+            <label><input type="radio" name="streams" value="2" />2</label>
+            <label><input type="radio" name="streams" value="3" checked />3</label>
+            <label><input type="radio" name="streams" value="4" />4</label>
+            <label><input type="radio" name="streams" value="6" />6</label>
           </div>
-          <button class="btn" id="btn-ul">Test</button>
-        </div>
-        <progress id="prog-ul" max="100" value="0"></progress>
-        <canvas id="chart-ul" class="chart"></canvas>
+        </fieldset>
+        <label class="check"><input type="checkbox" name="simultaneous" />下りと上りを同時に測る</label>
+      </fieldset>
+      <button type="submit" id="btn-all" class="primary">すべて計測</button>
+      <p id="hint" class="hint"></p>
+    </form>
+
+    <div class="panel">
+      <div class="metrics">
+        <section class="metric" id="card-ping">
+          <div class="metric-head">
+            <h2>遅延</h2>
+            <button type="button" id="btn-ping" aria-label="遅延を計測">計測</button>
+          </div>
+          <p class="value"><span id="val-ping">—</span><small>ms</small></p>
+          <p class="note" id="note-ping"></p>
+        </section>
+        <section class="metric" id="card-dl">
+          <div class="metric-head">
+            <h2><span class="key key-dl"></span>下り</h2>
+            <button type="button" id="btn-dl" aria-label="下りを計測">計測</button>
+          </div>
+          <p class="value"><span id="val-dl">—</span><small>Mbps</small></p>
+          <p class="note" id="note-dl"></p>
+        </section>
+        <section class="metric" id="card-ul">
+          <div class="metric-head">
+            <h2><span class="key key-ul"></span>上り</h2>
+            <button type="button" id="btn-ul" aria-label="上りを計測">計測</button>
+          </div>
+          <p class="value"><span id="val-ul">—</span><small>Mbps</small></p>
+          <p class="note" id="note-ul"></p>
+        </section>
       </div>
-    </section>
+      <div class="plot" id="plot" role="img" aria-label="下りと上りの速度の推移(Mbps)">
+        <div class="warmup" id="warmup">助走</div>
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none">
+          <path class="grid" d="M0 0H100M0 25H100M0 50H100M0 75H100M0 100H100" />
+          <polyline class="line-dl" id="line-dl" />
+          <polyline class="line-ul" id="line-ul" />
+        </svg>
+      </div>
+    </div>
+    <div class="visually-hidden">
+      <p id="status-ping" role="status"></p>
+      <p id="status-dl" role="status"></p>
+      <p id="status-ul" role="status"></p>
+    </div>
   </main>
 
   <script src="app.js"></script>

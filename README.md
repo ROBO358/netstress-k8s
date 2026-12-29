@@ -1,6 +1,6 @@
 # netstress-k8s
 
-ブラウザ駆動の TCP/UDP スループット計測ツール。自作 Go バックエンドが Web フロントを配信し、
+ブラウザ駆動の TCP スループット計測ツール。自作 Go バックエンドが Web フロントを配信し、
 ブラウザ経由でネットワーク負荷をかける。`yh-cluster` ホームラボ向け。
 
 ## 概要
@@ -15,19 +15,27 @@
 
 ## 仕組み
 
-ブラウザは生 TCP/UDP ソケットを扱えないため、以下の伝送路を使う:
-
-- **TCP 計測**: HTTP(S) / WebSocket による大容量データ転送
-- **UDP 計測**: WebRTC DataChannel または WebTransport (QUIC) による往復遅延・パケットロス測定
+ブラウザは生 TCP/UDP ソケットを扱えないため、HTTP(S) による大容量データ転送で計測する。UDP の計測には対応していない。
 
 Go バックエンドが ① 静的フロント配信 ② 計測エンドポイント の両方を担う単一バイナリ構成。
+
+| エンドポイント | 動作 |
+|---|---|
+| `GET /ping` | 204 を返す |
+| `GET /download?size=<MiB>` | 乱数を送る。`0` は切断するまで、省略時は 100、上限は 100000 |
+| `POST /upload` | 本文を読み捨て、受信したバイト数を返す |
+
+サーバーは、受信が 30 秒途絶えるか、256 KiB を 30 秒で送りきれない接続を切断する。
+
+「すべて計測」は、計測時間が無制限で下りと上りを同時に測らないとき、停止するまで 10 秒ずつ交互に測る。
 
 ## リポジトリ構成
 
 ```
 src/                        # アプリケーション本体 → ghcr.io/robo358/netstress-k8s
 ├── go.mod                  # Go モジュール定義
-├── main.go (or cmd/)       # エントリポイント
+├── main.go                 # エントリポイント
+├── main_test.go            # サーバーのテスト (イメージのビルド時に実行)
 ├── static/                 # 静的 Web フロント (HTML/CSS/JS)
 └── Dockerfile              # CI の build context は ./src
 
@@ -45,13 +53,11 @@ manifests/                  # Kubernetes マニフェスト (Flux が直接 appl
 └── build.yml               # src/** push → build → push → kustomization.yaml 更新
 ```
 
-> **現状**: スケルトンのみ。`src/` と `manifests/` は空。実装は次の開発セッションで行う。
-
 ## イメージビルド & リリースフロー
 
 `src/**` を push すると GitHub Actions が起動:
 
-1. `ghcr.io/robo358/netstress-k8s:sha-<short>` と `:main` をビルド・push
+1. テストを実行し、`ghcr.io/robo358/netstress-k8s:sha-<short>` と `:main` をビルド・push
 2. `manifests/kustomization.yaml` の `newTag` を `sha-<short>` に更新してコミット (`[skip ci]`)
 3. Flux が `yh-cluster` へ ~1 分以内に apply
 

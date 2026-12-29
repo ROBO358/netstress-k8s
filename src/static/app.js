@@ -1,401 +1,298 @@
 'use strict';
 
 const WARMUP_S  = 2;
-const WIN_S     = 1.0;
+const WIN_S     = 1;
+const TURN_S    = 10;
+const CHART_S   = 60;
 const CHUNK_MB  = 32;
 const SAMPLE_MS = 100;
+const CHART_MS  = 300;
+// Browsers open at most 6 HTTP/1.1 connections per host, and the LAN gateway speaks HTTP/1.1 only.
+const MAX_STREAMS_EACH_WAY = 3;
 
-class SpeedChart {
-  constructor(canvasId, color) {
-    this.canvas  = document.getElementById(canvasId);
-    this.color   = color;
-    this.samples = [];
-  }
+const LABELS = { ping: '遅延', dl: '下り', ul: '上り' };
 
-  reset() { this.samples = []; this._draw(); }
+const $ = id => document.getElementById(id);
+const form = $('form');
 
-  push(t, mbps) { this.samples.push({ t, mbps }); this._draw(); }
+const chart = {
+  span: TURN_S, // seconds, 0 = unlimited
+  dl: [],
+  ul: [],
 
-  _draw() {
-    const { canvas, samples, color } = this;
-    const dpr = window.devicePixelRatio || 1;
-    const W   = canvas.offsetWidth;
-    const H   = canvas.offsetHeight;
-    canvas.width  = W * dpr;
-    canvas.height = H * dpr;
-    const ctx = canvas.getContext('2d');
-    ctx.scale(dpr, dpr);
-
-    const PAD = { t: 6, r: 6, b: 22, l: 42 };
-    const cW  = W - PAD.l - PAD.r;
-    const cH  = H - PAD.t - PAD.b;
-
-    ctx.strokeStyle = '#2e3144';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(PAD.l, PAD.t);
-    ctx.lineTo(PAD.l, PAD.t + cH);
-    ctx.lineTo(PAD.l + cW, PAD.t + cH);
-    ctx.stroke();
-
-    if (samples.length < 2) return;
-
-    const maxT    = samples[samples.length - 1].t;
-    const maxMbps = samples.reduce((m, s) => Math.max(m, s.mbps), 0);
-    const yMax    = Math.max(Math.ceil(maxMbps / 50) * 50, 50);
-
-    const xOf = t    => PAD.l + (t    / maxT) * cW;
-    const yOf = mbps => PAD.t + cH - (mbps / yMax) * cH;
-
-    ctx.font = '9px sans-serif';
-
+  init() {
     for (let i = 0; i <= 4; i++) {
-      const y   = PAD.t + (cH / 4) * i;
-      const val = Math.round(yMax * (1 - i / 4));
-      ctx.strokeStyle = '#2e3144';
-      ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.moveTo(PAD.l, y); ctx.lineTo(PAD.l + cW, y); ctx.stroke();
-      ctx.fillStyle = '#8b90a8';
-      ctx.textAlign = 'right';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(val, PAD.l - 4, y);
+      $('plot').insertAdjacentHTML('beforeend', `<span class="tick-y" style="top:${i * 25}%"></span>`);
+    }
+    for (let i = 0; i <= 5; i++) {
+      $('plot').insertAdjacentHTML('beforeend', `<span class="tick-x" style="left:${i * 20}%"></span>`);
+    }
+    this.draw();
+  },
+
+  // Lines of an earlier run stay for comparison as long as they share the time axis.
+  start(span) {
+    if (span !== this.span || !span) {
+      this.dl = [];
+      this.ul = [];
+    }
+    this.span = span;
+  },
+
+  draw() {
+    const latest = Math.max(0, ...[this.dl, this.ul].map(s => s.at(-1)?.t ?? 0));
+    const to     = this.span || Math.max(10, Math.ceil(latest / 10) * 10);
+    const from   = Math.max(0, to - CHART_S);
+    for (const s of [this.dl, this.ul]) {
+      while (s.length > 1 && s[1].t <= from) s.shift();
     }
 
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'top';
-    const ticks = Math.min(5, samples.length - 1);
-    for (let i = 0; i <= ticks; i++) {
-      const t = maxT * i / ticks;
-      ctx.fillStyle = '#8b90a8';
-      ctx.fillText(t.toFixed(1) + 's', xOf(t), PAD.t + cH + 4);
+    const peak  = Math.max(1, ...this.dl.map(p => p.mbps), ...this.ul.map(p => p.mbps));
+    const power = 10 ** Math.floor(Math.log10(peak / 4));
+    const step  = [1, 2, 2.5, 5, 10].map(m => m * power).find(s => s * 4 >= peak);
+
+    const x = t => (t - from) / (to - from) * 100;
+    for (const kind of ['dl', 'ul']) {
+      $(`line-${kind}`).setAttribute('points',
+        this[kind].map(p => `${x(p.t).toFixed(2)},${(100 - p.mbps / step * 25).toFixed(2)}`).join(' '));
     }
-
-    ctx.beginPath();
-    samples.forEach(({ t, mbps }, i) => {
-      i === 0 ? ctx.moveTo(xOf(t), yOf(mbps)) : ctx.lineTo(xOf(t), yOf(mbps));
-    });
-    ctx.lineTo(xOf(samples[samples.length - 1].t), yOf(0));
-    ctx.lineTo(xOf(samples[0].t), yOf(0));
-    ctx.closePath();
-    ctx.fillStyle = color + '28';
-    ctx.fill();
-
-    ctx.beginPath();
-    samples.forEach(({ t, mbps }, i) => {
-      i === 0 ? ctx.moveTo(xOf(t), yOf(mbps)) : ctx.lineTo(xOf(t), yOf(mbps));
-    });
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 2;
-    ctx.lineJoin = 'round';
-    ctx.stroke();
-  }
-}
+    document.querySelectorAll('.tick-y').forEach((el, i) => { el.textContent = +(step * (4 - i)).toPrecision(3); });
+    document.querySelectorAll('.tick-x').forEach((el, i) => { el.textContent = `${from + (to - from) * i / 5}秒`; });
+    $('warmup').hidden = from > 0;
+    $('warmup').style.width = `${x(WARMUP_S)}%`;
+  },
+};
 
 class Meter {
-  constructor() {
-    this.ring        = [];
-    this.cumBytes    = 0;
-    this.warmupBytes = null;
-    this.warmupT     = null;
+  bytes = 0;
+  ring  = [{ t: 0, b: 0 }];
+  base  = null;
+
+  add(bytes) { this.bytes += bytes; }
+
+  tick(t) {
+    this.ring.push({ t, b: this.bytes });
+    while (this.ring.length > 2 && t - this.ring[1].t >= WIN_S) this.ring.shift();
+    if (!this.base && t >= WARMUP_S) this.base = { t, b: this.bytes };
   }
 
-  add(bytes) {
-    this.cumBytes += bytes;
+  live() { return this.#mbps(this.ring[0], this.ring.at(-1)); }
+
+  average(t) {
+    // stopped during the warmup or right after it: too little is left, so average over everything
+    const from = this.base && t - this.base.t >= WIN_S ? this.base : { t: 0, b: 0 };
+    return this.#mbps(from, { t, b: this.bytes });
   }
 
-  tick(elapsed) {
-    this.ring.push({ t: elapsed, b: this.cumBytes });
-
-    if (this.warmupBytes === null && elapsed >= WARMUP_S) {
-      const wEntry = this.ring.find(e => e.t >= WARMUP_S);
-      if (wEntry) {
-        this.warmupBytes = wEntry.b;
-        this.warmupT     = wEntry.t;
-      }
-    }
-
-    const cutoff = elapsed - WIN_S * 3;
-    while (this.ring.length > 2 && this.ring[0].t < cutoff) {
-      this.ring.shift();
-    }
-  }
-
-  liveMbps() {
-    if (this.ring.length < 2) return 0;
-    const now    = this.ring[this.ring.length - 1];
-    let   oldest = this.ring[0];
-    for (const e of this.ring) {
-      if (now.t - e.t <= WIN_S) { oldest = e; break; }
-    }
-    const dt = now.t - oldest.t;
-    if (dt <= 0) return 0;
-    return (now.b - oldest.b) * 8 / (dt * 1e6);
-  }
-
-  finalMbps(totalElapsed) {
-    if (this.warmupBytes === null) {
-      // test shorter than warmup — full average as fallback
-      if (totalElapsed <= 0 || this.cumBytes === 0) return 0;
-      return this.cumBytes * 8 / (totalElapsed * 1e6);
-    }
-    const bytes = this.cumBytes - this.warmupBytes;
-    const dt    = totalElapsed - this.warmupT;
-    if (dt <= 0 || bytes <= 0) return 0;
-    return bytes * 8 / (dt * 1e6);
-  }
+  #mbps(a, b) { return b.t > a.t ? (b.b - a.b) * 8 / (b.t - a.t) / 1e6 : 0; }
 }
 
-const durEl     = document.getElementById('duration');
-const streamsEl = document.getElementById('streams');
-const simEl     = document.getElementById('simultaneous');
-const btnAll    = document.getElementById('btn-all');
-const btnStop   = document.getElementById('btn-stop');
-const btnPing   = document.getElementById('btn-ping');
-const btnDl     = document.getElementById('btn-dl');
-const btnUl     = document.getElementById('btn-ul');
-const valPing   = document.getElementById('val-ping');
-const valDl     = document.getElementById('val-dl');
-const valUl     = document.getElementById('val-ul');
-const progDl    = document.getElementById('prog-dl');
-const progUl    = document.getElementById('prog-ul');
-const cardPing  = document.getElementById('card-ping');
-const cardDl    = document.getElementById('card-dl');
-const cardUl    = document.getElementById('card-ul');
-const dlChart   = new SpeedChart('chart-dl', '#4f8ef7');
-const ulChart   = new SpeedChart('chart-ul', '#4ade80');
-
-let abort = null;
-
-const getDuration = () => parseInt(durEl.value);
-const getStreams  = () => parseInt(streamsEl.value);
-const isUnlimited = () => getDuration() === 0;
-
-function lockAll(locked) {
-  [btnAll, btnPing, btnDl, btnUl, durEl, streamsEl, simEl]
-    .filter(Boolean)
-    .forEach(el => { el.disabled = locked; });
-  btnStop.hidden = !locked;
+function show(kind, value, note, isError = false) {
+  $(`val-${kind}`).textContent = value;
+  $(`note-${kind}`).textContent = note;
+  $(`card-${kind}`).classList.toggle('error', isError);
 }
 
-function setRunning(card, valEl, progEl) {
-  card.classList.remove('done');
-  card.classList.add('running');
-  valEl.textContent = '…';
-  if (progEl) {
-    if (isUnlimited()) progEl.removeAttribute('value');
-    else               progEl.value = 0;
-  }
-}
-
-function setDone(card, valEl, result) {
-  card.classList.remove('running');
-  card.classList.add('done');
-  valEl.textContent = result;
-}
-
-function makeRandomData(size) {
-  const data = new Uint8Array(size);
-  for (let i = 0; i < data.length; i += 4) {
-    const v    = Math.random() * 0x100000000;
-    data[i]     =  v         & 0xff;
-    data[i + 1] = (v >>  8)  & 0xff;
-    data[i + 2] = (v >> 16)  & 0xff;
-    data[i + 3] = (v >> 24)  & 0xff;
-  }
-  return data;
-}
-
-function anyAbort(signals) {
-  const ac = new AbortController();
-  for (const sig of signals) {
-    if (sig.aborted) { ac.abort(); break; }
-    sig.addEventListener('abort', () => ac.abort(), { once: true });
-  }
-  return ac.signal;
-}
-
-async function runPing() {
-  setRunning(cardPing, valPing, null);
-  try { await fetch('/ping', { cache: 'no-store' }); } catch (_) {}
-  const samples = [];
-  for (let i = 0; i < 10; i++) {
-    const t0 = performance.now();
-    await fetch('/ping', { cache: 'no-store' });
-    samples.push(performance.now() - t0);
-    if (i < 9) await new Promise(r => setTimeout(r, 50));
-  }
-  const min    = Math.min(...samples);
-  const jitter = Math.max(...samples) - min;
-  setDone(cardPing, valPing, `${min.toFixed(1)} (±${jitter.toFixed(1)})`);
-}
-
-async function runDownload(signal) {
-  const dur     = getDuration();
-  const streams = getStreams();
-  const unlim   = dur === 0;
-
-  dlChart.reset();
-  setRunning(cardDl, valDl, progDl);
-
-  const meter = new Meter();
-  const t0    = performance.now();
-  let lastChartSec = 0;
-
-  let timerAC = null;
-  if (!unlim) {
-    timerAC = new AbortController();
-    setTimeout(() => timerAC.abort(), dur * 1000);
-  }
-  const combinedSignal = unlim ? signal : anyAbort([signal, timerAC.signal]);
-
-  const tickHandle = setInterval(() => {
-    const elapsed = (performance.now() - t0) / 1000;
-    meter.tick(elapsed);
-    const mbps = meter.liveMbps();
-    valDl.textContent = mbps.toFixed(1);
-    if (!unlim) progDl.value = Math.min((elapsed / dur) * 100, 100);
-    if (elapsed - lastChartSec >= 0.3) {
-      dlChart.push(elapsed, mbps);
-      lastChartSec = elapsed;
-    }
-  }, SAMPLE_MS);
-
-  const workers = Array.from({ length: streams }, async () => {
-    try {
-      const resp   = await fetch('/download?size=0', { cache: 'no-store', signal: combinedSignal });
-      const reader = resp.body.getReader();
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        meter.add(value.length);
-      }
-    } catch (e) {
-      if (e.name !== 'AbortError') throw e;
-    }
-  });
-
+// Shows the outcome of one test. Throws when the run must not go on: after a failure, and after the user's stop.
+async function test(kind, signal, body) {
+  show(kind, '—', '計測中');
   try {
-    await Promise.all(workers);
-  } finally {
-    clearInterval(tickHandle);
-  }
-
-  const elapsed = (performance.now() - t0) / 1000;
-  meter.tick(elapsed);
-  const mbps = meter.finalMbps(elapsed);
-  dlChart.push(elapsed, mbps);
-  if (!unlim) progDl.value = 100;
-  setDone(cardDl, valDl, mbps.toFixed(1));
-}
-
-async function runUpload(signal) {
-  const dur       = getDuration();
-  const streams   = getStreams();
-  const unlim     = dur === 0;
-  const chunkSize = CHUNK_MB * 1024 * 1024;
-
-  ulChart.reset();
-  setRunning(cardUl, valUl, progUl);
-
-  const meter      = new Meter();
-  const t0         = performance.now();
-  let lastChartSec = 0;
-
-  // passing the same Uint8Array to multiple XHR.send() is safe (read-only send path)
-  const sharedData = makeRandomData(chunkSize);
-
-  let timerAC = null;
-  if (!unlim) {
-    timerAC = new AbortController();
-    setTimeout(() => timerAC.abort(), dur * 1000);
-  }
-  const stopSignal = unlim ? signal : anyAbort([signal, timerAC.signal]);
-
-  const tickHandle = setInterval(() => {
-    const elapsed = (performance.now() - t0) / 1000;
-    meter.tick(elapsed);
-    const mbps = meter.liveMbps();
-    valUl.textContent = mbps.toFixed(1);
-    if (!unlim) progUl.value = Math.min((elapsed / dur) * 100, 100);
-    if (elapsed - lastChartSec >= 0.3) {
-      ulChart.push(elapsed, mbps);
-      lastChartSec = elapsed;
-    }
-  }, SAMPLE_MS);
-
-  const uploadWorker = (workerSignal) => new Promise((resolve) => {
-    let lastLoaded = 0;
-
-    const sendNext = () => {
-      if (workerSignal.aborted) { resolve(); return; }
-
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', '/upload');
-      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-
-      xhr.upload.addEventListener('progress', e => {
-        const delta = e.loaded - lastLoaded;
-        lastLoaded  = e.loaded;
-        if (delta > 0) meter.add(delta);
-      });
-
-      xhr.addEventListener('load',  () => { lastLoaded = 0; sendNext(); });
-      xhr.addEventListener('error', () => resolve());
-      xhr.addEventListener('abort', () => resolve());
-
-      workerSignal.addEventListener('abort', () => xhr.abort(), { once: true });
-      xhr.send(sharedData);
-    };
-
-    sendNext();
-  });
-
-  const workers = Array.from({ length: streams }, () => uploadWorker(stopSignal));
-
-  try {
-    await Promise.all(workers);
-  } finally {
-    clearInterval(tickHandle);
-  }
-
-  const elapsed = (performance.now() - t0) / 1000;
-  meter.tick(elapsed);
-  const mbps = meter.finalMbps(elapsed);
-  ulChart.push(elapsed, mbps);
-  if (!unlim) progUl.value = 100;
-  setDone(cardUl, valUl, mbps.toFixed(1));
-}
-
-async function runAll() {
-  abort = new AbortController();
-  lockAll(true);
-  try {
-    await runPing();
-    if (simEl.checked) {
-      await Promise.all([runDownload(abort.signal), runUpload(abort.signal)]);
+    const [value, note] = await body();
+    show(kind, value, note);
+  } catch (e) {
+    if (signal.aborted) {
+      show(kind, '—', '停止');
     } else {
-      await runDownload(abort.signal);
-      await runUpload(abort.signal);
+      const reason = e instanceof TypeError ? 'サーバーと通信できませんでした' : e.message;
+      show(kind, '—', `⚠ 失敗: ${reason}`, true);
+      throw e;
     }
   } finally {
-    abort = null;
-    lockAll(false);
+    $(`status-${kind}`).textContent =
+      `${LABELS[kind]} ${$(`val-${kind}`).parentElement.textContent} ${$(`note-${kind}`).textContent}`;
+  }
+  signal.throwIfAborted();
+}
+
+function checkStatus(status) {
+  if (status < 200 || status > 299) throw new Error(`サーバーが${status}を返しました`);
+}
+
+const ping = signal => test('ping', signal, async () => {
+  const rtts = [];
+  for (let i = 0; i <= 10; i++) {
+    const t0 = performance.now();
+    checkStatus((await fetch('/ping', { cache: 'no-store', signal })).status);
+    if (i > 0) rtts.push(performance.now() - t0); // the first one may include the connection setup
+    await new Promise(r => setTimeout(r, 50));
+  }
+  const jitter = rtts.slice(1).reduce((sum, rtt, i) => sum + Math.abs(rtt - rtts[i]), 0) / (rtts.length - 1);
+  return [Math.min(...rtts).toFixed(1), `最小値・ジッター ${jitter.toFixed(1)} ms`];
+});
+
+// Unlike setTimeout, a message is not throttled while the tab is in the background.
+const yieldToEventLoop = () => new Promise(resolve => {
+  const { port1, port2 } = new MessageChannel();
+  port1.onmessage = () => { port1.close(); resolve(); };
+  port2.postMessage(null);
+});
+
+async function download(meter, signal) {
+  const resp = await fetch('/download?size=0', { cache: 'no-store', signal });
+  checkStatus(resp.status);
+  const reader = resp.body.getReader();
+  let yielded = performance.now();
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) throw new Error('サーバーが送信を打ち切りました');
+    meter.add(value.length);
+    // On a fast link read() always has data ready and resolves as a microtask, which starves timers and the UI.
+    if (performance.now() - yielded > 16) {
+      await yieldToEventLoop();
+      yielded = performance.now();
+    }
   }
 }
 
-async function runSingle(fn) {
-  abort = new AbortController();
-  lockAll(true);
+let payload = null;
+
+function preparePayload() {
+  if (payload) return;
+  const data = new Uint8Array(CHUNK_MB * 1024 * 1024);
+  const max = 65536; // limit of getRandomValues
+  for (let i = 0; i < data.length; i += max) crypto.getRandomValues(data.subarray(i, i + max));
+  payload = new Blob([data]); // send() would copy an array on the main thread each time and hold up the download
+}
+
+const uploadOnce = (meter, signal) => new Promise((resolve, reject) => {
+  const xhr = new XMLHttpRequest();
+  const abort = () => xhr.abort();
+  let loaded = 0;
+  xhr.open('POST', '/upload');
+  xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+  xhr.upload.onprogress = e => { meter.add(e.loaded - loaded); loaded = e.loaded; };
+  xhr.onload = () => {
+    try { resolve(checkStatus(xhr.status)); } catch (e) { reject(e); }
+  };
+  xhr.onerror = () => reject(new TypeError('network error'));
+  xhr.onabort = () => reject(signal.reason);
+  xhr.onloadend = () => signal.removeEventListener('abort', abort);
+  signal.addEventListener('abort', abort);
+  xhr.send(payload);
+});
+
+async function upload(meter, signal) {
+  while (!signal.aborted) await uploadOnce(meter, signal);
+}
+
+// seconds = 0 runs until the signal aborts
+const measure = (kind, seconds, streams, signal) => test(kind, signal, async () => {
+  if (kind === 'ul') preparePayload();
+  const transfer = kind === 'dl' ? download : upload;
+  const meter    = new Meter();
+  const over     = new AbortController();
+  const stop     = AbortSignal.any([signal, over.signal, ...(seconds ? [AbortSignal.timeout(seconds * 1000)] : [])]);
+  const t0       = performance.now();
+  const elapsed  = () => (performance.now() - t0) / 1000;
+  const samples  = chart[kind] = [];
+  chart.draw();
+
+  const timer = setInterval(() => {
+    const t = elapsed();
+    meter.tick(t);
+    show(kind, meter.live().toFixed(1),
+      seconds ? `計測中・残り${Math.max(0, Math.ceil(seconds - t))}秒` : `計測中・${Math.floor(t)}秒経過`);
+    if (t - (samples.at(-1)?.t ?? 0) >= CHART_MS / 1000) {
+      samples.push({ t, mbps: meter.live() });
+      chart.draw();
+    }
+  }, SAMPLE_MS);
+
   try {
-    await fn(abort.signal);
+    await Promise.all(Array.from({ length: streams }, () => transfer(meter, stop)));
+  } catch (e) {
+    if (!stop.aborted) throw e;
   } finally {
-    abort = null;
-    lockAll(false);
+    clearInterval(timer);
+    over.abort(); // when one stream fails, the others must not go on
+  }
+
+  const t = elapsed();
+  if (!meter.bytes && !signal.aborted) throw new Error('データが流れませんでした');
+  return [meter.bytes ? meter.average(t).toFixed(1) : '—', `${signal.aborted ? '停止' : '完了'}・${Math.round(t)}秒`];
+});
+
+async function measureAll(seconds, streams, signal) {
+  await ping(signal);
+  if (form.simultaneous.checked) {
+    await Promise.all(['dl', 'ul'].map(kind => measure(kind, seconds, streams, signal)));
+    return;
+  }
+  // Without a time limit the first direction would never end, so they take turns until the user stops them.
+  do {
+    await measure('dl', seconds || TURN_S, streams, signal);
+    await measure('ul', seconds || TURN_S, streams, signal);
+  } while (!seconds);
+}
+
+let running = null;
+
+function setRunning(controller) {
+  running = controller;
+  $('config').disabled = !!controller;
+  for (const kind of Object.keys(LABELS)) $(`btn-${kind}`).disabled = !!controller;
+  $('btn-all').textContent = controller ? '停止' : 'すべて計測';
+}
+
+async function run(job, chartSpan) {
+  const controller = new AbortController();
+  const pressed = document.activeElement;
+  setRunning(controller);
+  if (pressed.matches(':disabled')) $('btn-all').focus(); // a control that gets disabled drops the focus
+  if (chartSpan !== undefined) chart.start(chartSpan);
+  try {
+    await job(controller.signal);
+  } catch (e) {
+    if (!controller.signal.aborted) console.error(e);
+  } finally {
+    controller.abort(); // nothing may outlive the run, the stop button is gone from here on
+    setRunning(null);
+    if (document.activeElement === $('btn-all')) pressed.focus();
   }
 }
 
-btnAll.addEventListener('click',  () => runAll());
-btnPing.addEventListener('click', () => runSingle(runPing));
-btnDl.addEventListener('click',   () => runSingle(runDownload));
-btnUl.addEventListener('click',   () => runSingle(runUpload));
-btnStop.addEventListener('click', () => abort?.abort());
+const seconds = () => Number(form.duration.value);
+const streams = () => Number(form.streams.value);
+
+function syncForm() {
+  const simultaneous = form.simultaneous.checked;
+  for (const radio of form.streams) {
+    radio.disabled = simultaneous && radio.value > MAX_STREAMS_EACH_WAY;
+    if (radio.disabled && radio.checked) form.streams.value = MAX_STREAMS_EACH_WAY;
+  }
+  $('hint').textContent = [
+    simultaneous && `同時に測るときの並列数は、下りと上りで各${MAX_STREAMS_EACH_WAY}本までです。`,
+    !simultaneous && !seconds() && `「すべて計測」では、停止するまで下りと上りを${TURN_S}秒ずつ交互に測ります。`,
+  ].filter(Boolean).join('');
+}
+
+form.addEventListener('change', syncForm);
+form.addEventListener('submit', e => {
+  e.preventDefault();
+  if (running) {
+    running.abort();
+    return;
+  }
+  const span = seconds() || (form.simultaneous.checked ? 0 : TURN_S);
+  run(signal => measureAll(seconds(), streams(), signal), span);
+});
+$('btn-ping').addEventListener('click', () => run(ping));
+for (const kind of ['dl', 'ul']) {
+  $(`btn-${kind}`).addEventListener('click', () => run(signal => measure(kind, seconds(), streams(), signal), seconds()));
+}
+
+const protocol = performance.getEntriesByType('navigation')[0]?.nextHopProtocol ?? '';
+$('connection').textContent = [location.host, { h2: 'HTTP/2', h3: 'HTTP/3' }[protocol] ?? protocol.toUpperCase()]
+  .filter(Boolean).join('・');
+syncForm();
+chart.init();
