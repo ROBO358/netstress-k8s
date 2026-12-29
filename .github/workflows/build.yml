@@ -62,11 +62,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          # The tip, not the commit that was built: main may have moved on during the build
+          ref: main
+          fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
           persist-credentials: true
 
       - name: Update image tag in manifests
         run: |
+          # An older or repeated run must not write its tag over that of a newer build
+          if ! git diff --quiet "$GITHUB_SHA" HEAD -- src; then
+            echo "::notice::main has newer sources, leaving the tag to their build"
+            exit 0
+          fi
           cd manifests
           kustomize edit set image ghcr.io/robo358/netstress-k8s:${{ needs.build-and-push.outputs.image_tag }}
 
